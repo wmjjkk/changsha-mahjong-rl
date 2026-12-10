@@ -220,6 +220,18 @@ fn test_kai_gang_double_gang_kai_and_hand_lock() {
     );
     let mut gs = GameState::from_deck(deck, 0, FastRng::seed_from_u64(7));
     assert!(gs.legal_actions_mask()[Action::KaiGang(t("1m")).to_id()]);
+
+    let mut gs_pass = gs.clone();
+    let pass_mask = gs_pass.legal_actions_mask();
+    assert!(pass_mask[Action::PASS_ID], "Optional self actions must offer Pass");
+    assert!(pass_mask[t("5s") as usize], "Pass must preserve legal discards");
+    gs_pass.step(Action::Pass.to_id());
+    let after_pass_mask = gs_pass.legal_actions_mask();
+    assert!(!after_pass_mask[Action::HU_ID]);
+    assert!(!after_pass_mask[Action::KaiGang(t("1m")).to_id()]);
+    assert!(!after_pass_mask[Action::BuZhang(t("1m")).to_id()]);
+    assert!(after_pass_mask[t("5s") as usize]);
+
     gs.step(Action::KaiGang(t("1m")).to_id());
 
     assert!(gs.gang_locked[0]);

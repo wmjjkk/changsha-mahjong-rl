@@ -1008,16 +1008,33 @@
   }
 
   /* Cumulative Scoreboard */
-  .score-row {
+  .score-list {
+    height: 172px;
     display: flex;
-    justify-content: space-between;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .score-header, .score-row {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr) max-content;
     align-items: center;
+    gap: 8px;
+  }
+  .score-header {
+    padding: 0 7px 6px;
+    font-size: 11px;
+    color: #8eb3a5;
+  }
+  .score-row {
+    flex: 0 0 40px;
+    min-height: 0;
     padding: 5px 7px;
     border-radius: 6px;
     font-size: 12px;
-    margin-bottom: 4px;
     background: rgba(255,255,255,0.03);
   }
+  .score-rank { color: #fde68a; font-variant-numeric: tabular-nums; }
+  .score-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .score-row.me { background: rgba(245, 197, 66, 0.10); border: 1px solid rgba(245,197,66,0.28); }
 
   /* Event Log */
@@ -1393,39 +1410,15 @@
     color: #9ec8b8;
   }
 
-  /* Qishou Hu showcase rows inside modal */
-  .qishou-item {
-    background: rgba(245, 197, 66, 0.10);
-    border: 1px solid rgba(245, 197, 66, 0.42);
-    border-radius: 11px;
-    padding: 10px 12px;
-    margin-bottom: 10px;
-  }
-  .qishou-item-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-    margin-bottom: 8px;
-    font-size: 13.5px;
-  }
-  .qishou-pat-pill {
-    display: inline-block;
-    padding: 2px 8px;
-    border-radius: 99px;
+  .mini-tag.qishou {
     background: rgba(245, 197, 66, 0.24);
     border: 1px solid rgba(245, 197, 66, 0.6);
     color: #fde68a;
-    font-size: 11.5px;
-    font-weight: 800;
-    margin-left: 4px;
   }
-  .qishou-tiles {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    align-items: center;
+  .tile.qishou-reveal {
+    outline: 2px solid #f5c542;
+    outline-offset: -2px;
+    box-shadow: 0 0 8px rgba(245, 197, 66, 0.55);
   }
 </style>
 </head>
@@ -1634,9 +1627,10 @@
     <!-- Cumulative Scoreboard -->
     <div class="card">
       <div class="card-title">
-        <span>累计积分榜（基分 / 方位2鸟）</span>
+        <span>积分排行榜</span>
       </div>
-      <div id="scoreList"></div>
+      <div class="score-header"><span>排名</span><span>玩家</span><span>分数</span></div>
+      <div id="scoreList" class="score-list" role="list" aria-label="积分排行榜"></div>
     </div>
 
     <!-- Event Ticker -->
@@ -1657,20 +1651,6 @@
       <button class="pbtn danger" id="settleExitBtn" style="display:none;flex:0 0 auto;" onclick="exitFriendsRoom()">🚪 退出房间</button>
       <button class="pbtn" style="flex:0 0 auto;" onclick="closeSettle()">关闭看全员亮牌</button>
       <button class="pbtn gold" id="settleNextBtn" style="flex:0 0 auto;" onclick="newRound(false)">再来一局 →</button>
-    </div>
-  </div>
-</div>
-
-<!-- Qishou Hu (Starting-Hand Hu) Modal -->
-<div id="qishouModal" class="modal-backdrop" onclick="if(event.target===this)closeQishou()">
-  <div class="modal">
-    <h2 id="qishouTitle">🎊 起手胡！</h2>
-    <p style="font-size:12px;color:#9fc4b6;margin-bottom:12px;">
-      长沙麻将起手胡（大四喜 / 板板胡 / 缺一色 / 六六顺）按小胡计分（每番每家 2 分，立即入账），牌局继续进行。
-    </p>
-    <div id="qishouBody"></div>
-    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:12px;">
-      <button class="pbtn gold" style="flex:0 0 auto;" onclick="closeQishou()">知道了，继续打牌 →</button>
     </div>
   </div>
 </div>
@@ -1697,6 +1677,7 @@ const CN_NUM = ["一","二","三","四","五","六","七","八","九"];
 const SUIT_CN = ["万","筒","条"];
 const SEAT_WIND = ["南", "东", "北", "西"];
 const PHASE_CN = {
+  qishou: "起手胡确认",
   play_turn: "行牌",
   respond_discard: "吃/碰/杠/胡响应",
   respond_kai_gang_self: "开杠杠上开花",
@@ -3556,7 +3537,7 @@ function render(snap, force = false) {
   const renderKey = `${snap.room_id}:${snap.version ?? ""}:${viewerSeat}:${snap.status}:${hintEnabled ? lastHintKey : ""}`;
   if (!force && renderKey === lastRenderedKey) {
     const stQuick = snap.state;
-    const myTurnQuick = !!(stQuick && !stQuick.is_terminal && viewerSeat >= 0 && stQuick.current_player === viewerSeat);
+    const myTurnQuick = !!(stQuick && !stQuick.is_terminal && viewerSeat >= 0 && (stQuick.current_player === viewerSeat || snap.qishou_offer?.length));
     syncTimerFromSnap(snap, myTurnQuick);
     return;
   }
@@ -3661,7 +3642,7 @@ function render(snap, force = false) {
     }
   }
 
-  const myTurn = !st.is_terminal && viewerSeat >= 0 && st.current_player === viewerSeat;
+  const myTurn = !st.is_terminal && viewerSeat >= 0 && (st.current_player === viewerSeat || snap.qishou_offer?.length > 0);
   let isFreshDraw = false;
   if (myTurn && snap.status === "playing") {
     const turnKey = `${snap.room_id}:${snap.round_no}:${st.turn_count}:${st.phase}:${st.current_player}`;
@@ -3694,6 +3675,10 @@ function render(snap, force = false) {
     banner.textContent = isFriends && !snap.is_host
       ? "本局已结束 — 可观摩全员亮牌，等待房主开下一局"
       : "本局已结束 — 可直接观摩全员亮牌，或点右侧「开下一局」";
+  } else if (snap.qishou_waiting) {
+    banner.innerHTML = snap.qishou_offer?.length
+      ? `<span>起手胡【${escapeHtml(snap.qishou_offer.join(" + "))}】— 选择胡亮牌计分，或过；超时自动过</span> <span id="myTurnTimer" class="timer-pill"></span>`
+      : "等待其他玩家确认起手胡";
   } else if (isFriends && viewerSeat < 0) {
     banner.textContent = "👀 旁观模式（本局进行中，所有手牌已隐藏；等房主返回大厅即可入座）";
   } else if (myTurn) {
@@ -3729,6 +3714,10 @@ function render(snap, force = false) {
     const eScore = snap.cum_eval[seat];
     const eCls = eScore > 0 ? "pos" : (eScore < 0 ? "neg" : "");
     const eStr = eScore >= 0 ? `+${eScore}` : `${eScore}`;
+    const qishouTiles = (snap.qishou_visible_tiles || [])[seat] || [];
+    const qishouTag = qishouTiles.length
+      ? `<span class="mini-tag qishou">起手胡 · ${escapeHtml(snap.qishou_hus[seat].patterns.join(" + "))}</span>`
+      : "";
 
     // Center box edge (highlight active turn player during play_turn)
     const edgeEl = document.getElementById(`edge-${rel}`);
@@ -3762,7 +3751,7 @@ function render(snap, force = false) {
       const chip = document.getElementById(`chip-${rel}`);
       const isAct = !st.is_terminal && st.phase === "play_turn" && st.current_player === seat;
       chip.className = "seat-chip" + (isAct ? " active-turn" : "") + (st.gang_locked[seat] ? " gang-on" : "");
-      let tags = "";
+      let tags = qishouTag;
       if (st.gang_locked[seat]) tags += `<span class="mini-tag lock">开杠锁牌</span>`;
       chip.innerHTML = `<span>${escapeHtml(snap.names[seat])} · ${st.hand_sizes[seat]}枚</span>${tags}`;
 
@@ -3771,7 +3760,8 @@ function render(snap, force = false) {
       const hand = st.hands[seat];
       if (hand === null) {
         const bCls = isSide ? "opp-back-v" : "opp-back-h";
-        for (let i = 0; i < st.hand_sizes[seat]; i++) handEl.appendChild(makeTileEl(-1, bCls));
+        const fCls = isSide ? (rel === 3 ? "opp-face-v left-rot" : "opp-face-v") : "opp-face-h";
+        renderHiddenHand(handEl, st.hand_sizes[seat], qishouTiles, bCls, fCls);
       } else {
         const fCls = isSide ? (rel === 3 ? "opp-face-v left-rot" : "opp-face-v") : "opp-face-h";
         for (const t of hand) handEl.appendChild(makeTileEl(t, fCls));
@@ -3779,7 +3769,7 @@ function render(snap, force = false) {
     } else {
       // Bottom viewer status bar
       const sb = document.getElementById("seatBar0");
-      let tags = "";
+      let tags = qishouTag;
       if (st.gang_locked[seat]) tags += `<span class="mini-tag lock">开杠锁牌</span>`;
       if (st.pass_hu_locked[seat]) tags += `<span class="mini-tag pass">过水锁定</span>`;
       const bStr = bScore >= 0 ? `+${bScore}` : `${bScore}`;
@@ -3800,16 +3790,26 @@ function render(snap, force = false) {
   }
 }
 
+function renderHiddenHand(handEl, handSize, revealedTiles, backCls, faceCls) {
+  for (const t of revealedTiles.slice(0, handSize)) {
+    handEl.appendChild(makeTileEl(t, faceCls, "qishou-reveal"));
+  }
+  for (let i = revealedTiles.length; i < handSize; i++) {
+    handEl.appendChild(makeTileEl(-1, backCls));
+  }
+}
+
 function renderViewerHand(snap, isFreshDraw = false, isBrandNewRound = false) {
   const st = snap.state;
   const handEl = document.getElementById("hand-0");
   handEl.innerHTML = "";
   const baseSeat = relBaseSeat();
   const hand = st.hands[baseSeat];
+  const qishouTiles = [...((snap.qishou_visible_tiles || [])[baseSeat] || [])];
   if (!hand) {
     // Spectator mode: show face-down tiles for bottom seat
     const n = st.hand_sizes[baseSeat] || 0;
-    for (let i = 0; i < n; i++) handEl.appendChild(makeTileEl(-1, "lg"));
+    renderHiddenHand(handEl, n, qishouTiles, "lg", "lg");
     return;
   }
 
@@ -3835,6 +3835,11 @@ function renderViewerHand(snap, isFreshDraw = false, isBrandNewRound = false) {
     if (isDrawn && isFreshDraw) cls += " just-drew-anim";
     else if (isBrandNewRound) cls += " deal-in";
     if (isLegal && bestHintAct === t) cls += " hint-pick";
+    const revealIndex = qishouTiles.indexOf(t);
+    if (revealIndex >= 0) {
+      cls += " qishou-reveal";
+      qishouTiles.splice(revealIndex, 1);
+    }
 
     const el = makeTileEl(t, "lg", cls);
     if (isBrandNewRound && !isDrawn) {
@@ -3856,6 +3861,19 @@ function renderActions(snap) {
   bar.innerHTML = "";
   bar.classList.remove("has-actions");
   const st = snap.state;
+  if (snap.qishou_waiting) {
+    if (viewerSeat >= 0 && snap.qishou_offer?.length) {
+      for (const [claim, label, cls] of [[true, "胡（摆牌）", "win"], [false, "过", "pass"]]) {
+        const button = document.createElement("button");
+        button.className = `act-btn ${cls}`;
+        button.textContent = label;
+        button.onclick = () => sendQishouChoice(claim);
+        bar.appendChild(button);
+      }
+      bar.classList.add("has-actions");
+    }
+    return;
+  }
   if (!st || st.is_terminal || viewerSeat < 0 || st.current_player !== viewerSeat) return;
 
   const legal = st.legal_actions;
@@ -3914,19 +3932,68 @@ function renderActions(snap) {
 
 function renderSidePanel(snap) {
   const sl = document.getElementById("scoreList");
-  sl.innerHTML = "";
-  for (let p = 0; p < 4; p++) {
-    const b = snap.cum_base[p];
-    const e = snap.cum_eval[p];
-    const row = document.createElement("div");
-    row.className = "score-row" + (p === viewerSeat ? " me" : "");
-    row.innerHTML = `<span>${escapeHtml(snap.names[p])}</span>
-      <span style="font-variant-numeric:tabular-nums;">基 ${b >= 0 ? "+" : ""}${b} / <strong class="score-val ${e > 0 ? "pos" : (e < 0 ? "neg" : "")}">鸟 ${e >= 0 ? "+" : ""}${e}</strong></span>`;
+  if (sl.dataset.room !== snap.room_id) {
+    sl.replaceChildren();
+    sl.dataset.room = snap.room_id;
+  }
+  // Capture current visual positions so a new update can smoothly interrupt a move.
+  const previousRows = new Map(Array.from(sl.children, row => [
+    Number(row.dataset.seat), { row, top: row.getBoundingClientRect().top },
+  ]));
+  for (const { row } of previousRows.values()) {
+    row.getAnimations().forEach(animation => animation.cancel());
+  }
+  const rankedSeats = snap.cum_eval.map((score, seat) => ({ score, seat }))
+    .sort((a, b) => b.score - a.score || a.seat - b.seat);
+  let rank = 0;
+  rankedSeats.forEach(({ score, seat }, index) => {
+    if (index === 0 || score !== rankedSeats[index - 1].score) rank = index + 1;
+    const row = previousRows.get(seat)?.row || document.createElement("div");
+    row.dataset.seat = String(seat);
+    row.title = snap.names[seat];
+    row.className = "score-row" + (seat === viewerSeat ? " me" : "");
+    row.setAttribute("role", "listitem");
+    row.innerHTML = `<span class="score-rank">${rank}</span><span class="score-name">${escapeHtml(snap.names[seat])}</span>
+      <strong class="score-val ${score > 0 ? "pos" : (score < 0 ? "neg" : "")}">${score >= 0 ? "+" : ""}${score}</strong>`;
     sl.appendChild(row);
+  });
+  if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    for (const { row, top } of previousRows.values()) {
+      const offset = top - row.getBoundingClientRect().top;
+      if (Math.abs(offset) < 1) continue;
+      row.animate([
+        { transform: `translateY(${offset}px)` },
+        { transform: "translateY(0)" },
+      ], { duration: 350, easing: "ease-in-out" });
+    }
   }
 
   const evEl = document.getElementById("eventLog");
   evEl.innerHTML = (snap.events || []).slice().reverse().map(e => `<div>• ${escapeHtml(e.text)}</div>`).join("");
+}
+
+async function sendQishouChoice(claim) {
+  if (actionBusy || viewerSeat < 0 || !lastSnap?.qishou_offer?.length) return;
+  actionBusy = true;
+  try {
+    const response = await fetch("/api/room/qishou", {
+      method: "POST",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ room: currentRoom, seat: viewerSeat, round_id: lastSnap.qishou_round_id, claim }),
+    });
+    const data = await response.json();
+    if (!response.ok) toast(data.message || "起手胡选择失败");
+    if (data.state) {
+      lastSnap = data;
+      lastHint = null;
+      lastHintKey = "";
+      render(data);
+    }
+  } catch (_) {
+    toast("起手胡选择未送达，请重试");
+  } finally {
+    actionBusy = false;
+  }
 }
 
 async function sendAction(actionId, clickedEl = null) {
@@ -3978,7 +4045,6 @@ async function sendAction(actionId, clickedEl = null) {
 
 async function newRound(resetScores) {
   closeSettle();
-  closeQishou();
   hideKaiGangBanner();
   const resp = await fetch("/api/room/new_round", {
     method: "POST",
@@ -4063,52 +4129,11 @@ function hideKaiGangBanner() {
 
 function checkQishouHu(snap) {
   if (!snap || snap.status !== "playing" || !snap.state || snap.state.is_terminal) return;
-  const qList = snap.qishou_hus || [];
-  if (!qList.some(q => q && q.count > 0)) return;
+  if (!(snap.qishou_visible_tiles || []).some(tiles => tiles.length > 0)) return;
   const key = `${snap.room_id}:${snap.round_no}`;
   if (key === shownQishouKey) return;
   shownQishouKey = key;
-  showQishouModal(snap);
-}
-
-function showQishouModal(snap) {
-  const qList = snap.qishou_hus || [];
-  const qRew = snap.qishou_rewards || [0, 0, 0, 0];
-  const body = document.getElementById("qishouBody");
-  const title = document.getElementById("qishouTitle");
-  if (!body || !title) return;
-  title.textContent = `🎊 第 ${snap.round_no} 局 · 起手胡！`;
-  body.innerHTML = "";
-  qList.forEach((q, seat) => {
-    if (!q || !q.count) return;
-    const item = document.createElement("div");
-    item.className = "qishou-item";
-    const head = document.createElement("div");
-    head.className = "qishou-item-head";
-    const left = document.createElement("div");
-    left.innerHTML = `<strong>${escapeHtml(snap.names[seat])}</strong>` +
-      (q.patterns || []).map(p => `<span class="qishou-pat-pill">${escapeHtml(p)}</span>`).join("");
-    const right = document.createElement("div");
-    const net = qRew[seat] || 0;
-    right.innerHTML = `<strong style="color:#fde68a;">+${6 * q.count} 分</strong> <span style="font-size:11.5px;color:#9fc4b6;">(本项净得 ${net >= 0 ? "+" : ""}${net})</span>`;
-    head.appendChild(left);
-    head.appendChild(right);
-    item.appendChild(head);
-
-    const tilesDiv = document.createElement("div");
-    tilesDiv.className = "qishou-tiles";
-    for (const t of (q.revealed_tiles || [])) {
-      tilesDiv.appendChild(makeTileEl(t, "sm", "latest"));
-    }
-    item.appendChild(tilesDiv);
-    body.appendChild(item);
-  });
   SoundFX.playWinFanfare();
-  document.getElementById("qishouModal").classList.add("show");
-}
-function closeQishou() {
-  const m = document.getElementById("qishouModal");
-  if (m) m.classList.remove("show");
 }
 
 function showSettlement(snap) {

@@ -118,6 +118,8 @@ pub struct GameState {
 
     /// Tile just drawn on the current PlayTurn (`None` after Chi/Pon).
     pub just_drew: Option<Tile>,
+    /// Whether the active player declined all optional self actions for this turn.
+    passed_self_actions: bool,
     pub is_sea_draw: bool,
     pub any_meld_happened: bool,
     pub turn_count: u16,
@@ -200,6 +202,7 @@ impl GameState {
             last_kai_gang: None,
             kai_gang_seq: 0,
             just_drew: Some(dealer_14th),
+            passed_self_actions: false,
             is_sea_draw: false,
             any_meld_happened: false,
             turn_count: 0,
@@ -268,14 +271,16 @@ impl GameState {
                 if let Some(drawn) = self.just_drew {
                     // Self-draw Hu is always checked (never blocked by pass_hu_locked)
                     let ctx = self.self_draw_context(s);
-                    if evaluate_hu(hand, melds, ctx).can_hu {
+                    let can_hu = evaluate_hu(hand, melds, ctx).can_hu;
+                    if can_hu && !self.passed_self_actions {
                         mask[Action::HU_ID] = true;
                     }
 
                     if self.gang_locked[s] {
                         // Locked hand: can only discard drawn tile, Hu, or JiaGang with drawn tile (does not mutate concealed waits)
                         mask[drawn as usize] = true;
-                        if self.wall_rem() >= 3
+                        if !self.passed_self_actions
+                            && self.wall_rem() >= 3
                             && melds
                                 .iter()
                                 .any(|m| m.kind == MeldKind::Pon && m.tile == drawn)
@@ -291,7 +296,7 @@ impl GameState {
                         }
                         let can_bu = self.wall_rem() >= 2 && !self.is_sea_draw;
                         let can_kai = self.wall_rem() >= 3 && !self.is_sea_draw;
-                        if can_bu || can_kai {
+                        if !self.passed_self_actions && (can_bu || can_kai) {
                             for t in 0..NUM_TILE_TYPES {
                                 let is_an = hand[t] == 4;
                                 let is_jia = hand[t] >= 1
@@ -317,7 +322,7 @@ impl GameState {
                             mask[t] = true;
                         }
                     }
-                    if !self.gang_locked[s] && !self.is_sea_draw {
+                    if !self.passed_self_actions && !self.gang_locked[s] && !self.is_sea_draw {
                         let can_bu = self.wall_rem() >= 2;
                         let can_kai = self.wall_rem() >= 3;
                         if can_bu || can_kai {
@@ -338,6 +343,14 @@ impl GameState {
                             }
                         }
                     }
+                }
+                if !self.passed_self_actions
+                    && (mask[Action::HU_ID]
+                        || mask[Action::BU_ZHANG_BASE..Action::KAI_GANG_BASE + NUM_TILE_TYPES]
+                            .iter()
+                            .any(|&allowed| allowed))
+                {
+                    mask[Action::PASS_ID] = true;
                 }
             }
             Phase::RespondKaiGangSelf { .. } => {
@@ -542,6 +555,7 @@ impl GameState {
                         self.pass_hu_locked[seat] = false;
                         self.player_draws[seat] += 1;
                         self.just_drew = Some(t);
+                        self.passed_self_actions = false;
                         self.is_sea_draw = true;
                         self.phase = Phase::PlayTurn { seat };
                     }
@@ -564,6 +578,7 @@ impl GameState {
 
     fn step_play_turn(&mut self, seat: usize, action: Action) {
         match action {
+            Action::Pass => self.passed_self_actions = true,
             Action::Hu => {
                 let ctx = self.self_draw_context(seat);
                 let res = evaluate_hu(&self.hands[seat], &self.melds[seat], ctx);
@@ -571,6 +586,7 @@ impl GameState {
                 self.finish_self_draw_hu(seat, res);
             }
             Action::Discard(t) => {
+                self.passed_self_actions = false;
                 self.hands[seat][t as usize] -= 1;
                 self.discards[seat].push(t);
                 let was_sea = self.is_sea_draw;
@@ -624,6 +640,7 @@ impl GameState {
     }
 
     fn execute_self_gang(&mut self, seat: usize, t: Tile, is_kai_gang: bool) {
+        self.passed_self_actions = false;
         self.just_drew = None;
         self.is_sea_draw = false;
         self.any_meld_happened = true;
@@ -698,6 +715,7 @@ impl GameState {
         self.pass_hu_locked[seat] = false;
         self.player_draws[seat] += 1;
         self.just_drew = Some(drawn);
+        self.passed_self_actions = false;
         self.is_sea_draw = false;
         self.phase = Phase::PlayTurn { seat };
     }
@@ -883,6 +901,7 @@ impl GameState {
                     self.any_meld_happened = true;
                     self.pass_hu_locked[p] = false;
                     self.just_drew = None;
+                    self.passed_self_actions = false;
                     self.is_sea_draw = false;
                     self.phase = Phase::PlayTurn { seat: p };
                     return;
@@ -940,6 +959,7 @@ impl GameState {
                 self.any_meld_happened = true;
                 self.pass_hu_locked[next] = false;
                 self.just_drew = None;
+                self.passed_self_actions = false;
                 self.is_sea_draw = false;
                 self.phase = Phase::PlayTurn { seat: next };
                 return;
@@ -958,6 +978,7 @@ impl GameState {
                 self.any_meld_happened = true;
                 self.pass_hu_locked[next] = false;
                 self.just_drew = None;
+                self.passed_self_actions = false;
                 self.is_sea_draw = false;
                 self.phase = Phase::PlayTurn { seat: next };
                 return;
@@ -976,6 +997,7 @@ impl GameState {
                 self.any_meld_happened = true;
                 self.pass_hu_locked[next] = false;
                 self.just_drew = None;
+                self.passed_self_actions = false;
                 self.is_sea_draw = false;
                 self.phase = Phase::PlayTurn { seat: next };
                 return;
@@ -1065,6 +1087,7 @@ impl GameState {
             self.pass_hu_locked[seat] = false;
             self.player_draws[seat] += 1;
             self.just_drew = Some(t);
+            self.passed_self_actions = false;
             self.is_sea_draw = false;
             self.phase = Phase::PlayTurn { seat };
         }

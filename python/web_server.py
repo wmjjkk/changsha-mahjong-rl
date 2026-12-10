@@ -18,6 +18,7 @@ import re
 import secrets
 import threading
 import time
+from collections import Counter
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -382,6 +383,12 @@ class Room:
         self.last_discard: dict | None = None
         self.qishou_hus: list[dict] = []
         self.qishou_rewards: list[int] = [0, 0, 0, 0]
+        self.qishou_visible_tiles: list[list[int]] = [[], [], [], []]
+        self._qishou_previous_hands: list[list[int]] = []
+        self._qishou_candidates: list[dict] = []
+        self.qishou_choices: list[str] = ["none"] * 4
+        self._qishou_deadline: float | None = None
+        self._qishou_round_id: str = ""
         self._last_logged_kg_seq: int = 0
         self.turn_timeout_sec: float = 20.0
         self._turn_key: tuple | None = None
@@ -773,28 +780,18 @@ class Room:
         self.round_no += 1
         self.last_seed = int(seed) if seed is not None else random.randint(1, 2**31 - 1)
         self.game = csmj_core.PyGame(seed=self.last_seed, dealer=self.dealer)
-        init_st = json.loads(self.game.state_json(0, False))
-        self.qishou_hus = list(init_st.get("qishou_hus", []))
-        self.qishou_rewards = [int(x) for x in init_st.get("qishou_rewards", [0, 0, 0, 0])]
+        init_st = json.loads(self.game.state_json(0, True))
+        self._qishou_candidates = list(init_st.get("qishou_hus", []))
+        self._qishou_round_id = secrets.token_urlsafe(12)
+        self.qishou_hus = [{"count": 0, "patterns": [], "revealed_tiles": []} for _ in range(4)]
+        self.qishou_rewards = [0] * 4
+        self.qishou_visible_tiles = [[], [], [], []]
+        self.qishou_choices = ["pending" if q.get("count", 0) > 0 else "none" for q in self._qishou_candidates]
+        self._qishou_deadline = time.monotonic() + 20.0 if "pending" in self.qishou_choices else None
+        self._qishou_previous_hands = init_st["hands"] if self._qishou_deadline is not None else []
         self._last_logged_kg_seq = 0
 
         self.events = [{"seat": self.dealer, "text": f"第 {self.round_no} 局开始，{self.names[self.dealer]} 坐庄"}]
-        if any(int(q.get("count", 0)) > 0 for q in self.qishou_hus):
-            for p in range(4):
-                self.cum_base[p] += self.qishou_rewards[p]
-                self.cum_eval[p] += self.qishou_rewards[p]
-            for p, q in enumerate(self.qishou_hus):
-                cnt = int(q.get("count", 0))
-                if cnt > 0:
-                    pats = " + ".join(q.get("patterns", []))
-                    self.events.append({
-                        "seat": p,
-                        "seq": 0,
-                        "kind": "qishou",
-                        "patterns": list(q.get("patterns", [])),
-                        "revealed_tiles": list(q.get("revealed_tiles", [])),
-                        "text": f"🎊 起手胡！{self.names[p]}【{pats}】(+{6 * cnt}分)",
-                    })
         self.action_history = []
         self.saved_current_round = False
         self.last_discard = None
@@ -803,6 +800,49 @@ class Room:
         self._advance_ai_locked()
         self._sync_turn_timer_locked()
         self._bump_version_locked()
+
+    def _choose_qishou_locked(self, seat: int, claim: bool) -> None:
+        self.qishou_choices[seat] = "hu" if claim else "pass"
+        if not claim:
+            # Keep the declined pattern and proof tiles private.
+            return
+        q = self._qishou_candidates[seat]
+        self.qishou_hus[seat] = q
+        self.qishou_visible_tiles[seat] = list(q["revealed_tiles"])
+        per_loser = 2 * int(q["count"])
+        for p in range(4):
+            reward = 3 * per_loser if p == seat else -per_loser
+            self.qishou_rewards[p] += reward
+            self.cum_base[p] += reward
+            self.cum_eval[p] += reward
+        pats = " + ".join(q["patterns"])
+        self.events.append({
+            "seat": seat, "seq": 0, "kind": "qishou",
+            "patterns": list(q["patterns"]), "revealed_tiles": list(q["revealed_tiles"]),
+            "text": f"🎊 起手胡！{self.names[seat]}【{pats}】(+{3 * per_loser}分)",
+        })
+
+    def submit_qishou_choice(self, seat: int, claim: bool, round_id: str, token: str | None = None) -> tuple[bool, int, str]:
+        with self.lock:
+            if self.mode == "friends" and (seat < 0 or self.seat_for_token_locked(token) != seat):
+                return False, 403, "身份验证失败：无权代该座位操作"
+            self._check_turn_timeout_locked()
+            if self.status != "playing" or round_id != self._qishou_round_id:
+                return False, 409, "起手胡选择已过期"
+            if seat not in range(4) or self.seats[seat] != "human":
+                return False, 403, "该座位无法提交真人操作"
+            choice = "hu" if claim else "pass"
+            if self.qishou_choices[seat] == choice:
+                return True, 200, "ok"
+            if self.qishou_choices[seat] != "pending":
+                return False, 409, "该座位已完成起手胡选择"
+            self._choose_qishou_locked(seat, claim)
+            if "pending" not in self.qishou_choices:
+                self._qishou_deadline = None
+            self._advance_ai_locked()
+            self._sync_turn_timer_locked()
+            self._bump_version_locked()
+            return True, 200, "ok"
 
     def start_new_round(
         self,
@@ -824,10 +864,12 @@ class Room:
         token: str | None = None,
     ) -> tuple[bool, int, str]:
         with self.lock:
+            self._check_turn_timeout_locked()
+            if "pending" in self.qishou_choices:
+                return False, 409, "请先完成起手胡选择"
             if self.mode == "friends":
                 if self.status != "playing":
                     return False, 400, "牌局尚未开始"
-                self._check_turn_timeout_locked()
                 auth_seat = self.seat_for_token_locked(token)
                 if auth_seat < 0 or auth_seat != seat:
                     return False, 403, "身份验证失败：无权代该座位出牌"
@@ -854,7 +896,7 @@ class Room:
             return True, 200, "ok"
 
     def _sync_turn_timer_locked(self) -> None:
-        if self.mode != "friends" or self.status != "playing" or self.game is None:
+        if "pending" in self.qishou_choices or self.mode != "friends" or self.status != "playing" or self.game is None:
             self._turn_key = None
             self._turn_deadline = None
             return
@@ -870,6 +912,18 @@ class Room:
             self._turn_deadline = time.monotonic() + self.turn_timeout_sec
 
     def _check_turn_timeout_locked(self) -> None:
+        if self.status != "playing":
+            return
+        if self._qishou_deadline is not None:
+            if time.monotonic() >= self._qishou_deadline:
+                for seat, choice in enumerate(self.qishou_choices):
+                    if choice == "pending":
+                        self._choose_qishou_locked(seat, False)
+                self._qishou_deadline = None
+                self._advance_ai_locked()
+                self._sync_turn_timer_locked()
+                self._bump_version_locked()
+            return
         self._sync_turn_timer_locked()
         if self._turn_deadline is None or time.monotonic() < self._turn_deadline:
             return
@@ -905,7 +959,7 @@ class Room:
             self._bump_version_locked()
 
     def check_timeout(self) -> None:
-        if self.mode != "friends" or self.status != "playing":
+        if self.status != "playing":
             return
         with self.lock:
             self._check_turn_timeout_locked()
@@ -933,7 +987,19 @@ class Room:
         # Detect newly flipped KaiGang 2-tile event (works both immediately and after QiangGang Pass)
         new_kg: dict | None = None
         if self.game is not None:
-            st_after = json.loads(self.game.state_json(-1, False))
+            st_after = json.loads(self.game.state_json(-1, bool(self._qishou_previous_hands)))
+            if self._qishou_previous_hands:
+                # Show the opening proof for four discards. Removed tiles stay hidden
+                # even if another copy of the same tile is drawn later.
+                if st_after["is_terminal"] or st_after["turn_count"] >= 4:
+                    self.qishou_visible_tiles = [[], [], [], []]
+                    self._qishou_previous_hands = []
+                else:
+                    for p, hand in enumerate(st_after["hands"]):
+                        removed = Counter(self._qishou_previous_hands[p]) - Counter(hand)
+                        remaining = Counter(self.qishou_visible_tiles[p]) - removed
+                        self.qishou_visible_tiles[p] = sorted(remaining.elements())
+                    self._qishou_previous_hands = st_after["hands"]
             kg = st_after.get("last_kai_gang")
             if isinstance(kg, dict) and int(kg.get("seq", 0)) > self._last_logged_kg_seq:
                 self._last_logged_kg_seq = int(kg["seq"])
@@ -1001,6 +1067,12 @@ class Room:
     def _advance_ai_locked(self) -> None:
         if self.game is None:
             return
+        for seat, choice in enumerate(self.qishou_choices):
+            if choice == "pending" and self.seats[seat] != "human":
+                self._choose_qishou_locked(seat, True)
+        if "pending" in self.qishou_choices:
+            return
+        self._qishou_deadline = None
         guard = 0
         while guard < 400:
             guard += 1
@@ -1056,6 +1128,7 @@ class Room:
                 "actions": self.action_history,
                 "qishou_hus": self.qishou_hus,
                 "qishou_rewards": self.qishou_rewards,
+                "qishou_choices": self.qishou_choices,
                 "outcome": outcome,
             }
             with open(self.replay_path, "a", encoding="utf-8") as f:
@@ -1075,7 +1148,7 @@ class Room:
         token: str | None = None,
     ) -> dict:
         with self.lock:
-            if self.mode == "friends" and self.status == "playing":
+            if self.status == "playing":
                 self._check_turn_timeout_locked()
 
             if self.mode == "friends":
@@ -1122,6 +1195,14 @@ class Room:
                     if raw_phase != "play_turn" and raw_cur != effective_viewer:
                         game_state["current_player"] = -1
 
+                # Publish only declared opening Hu, including the nested engine state.
+                game_state["qishou_hus"] = self.qishou_hus
+                game_state["qishou_rewards"] = self.qishou_rewards
+                if "pending" in self.qishou_choices:
+                    game_state.update(phase="qishou", current_player=-1, legal_actions=[], just_drew=None)
+                    if my_seat >= 0 and self.qishou_choices[my_seat] == "pending":
+                        turn_remaining_sec = round(max(0.0, self._qishou_deadline - time.monotonic()), 2)
+
             seat_info = [
                 {
                     "seat": i,
@@ -1161,6 +1242,11 @@ class Room:
                 "last_discard": self.last_discard,
                 "turn_timeout_sec": self.turn_timeout_sec,
                 "turn_remaining_sec": turn_remaining_sec,
+                "qishou_visible_tiles": self.qishou_visible_tiles,
+                "qishou_waiting": "pending" in self.qishou_choices,
+                "qishou_round_id": self._qishou_round_id,
+                "qishou_offer": self._qishou_candidates[effective_viewer]["patterns"]
+                    if effective_viewer >= 0 and self.qishou_choices[effective_viewer] == "pending" else [],
                 "controllers": self.registry.available_controllers(),
                 "ai_controllers": self.registry.available_ai_controllers(),
                 "default_ai_label": self.registry.labels.get(self.registry.default_ai, "AI 顾问"),
@@ -1171,7 +1257,7 @@ class Room:
 
     def hint_for(self, viewer: int, advisor_key: str) -> tuple[bool, dict]:
         with self.lock:
-            if not self.hint_allowed_locked() or self.game is None:
+            if "pending" in self.qishou_choices or not self.hint_allowed_locked() or self.game is None:
                 return False, {
                     "allowed": False,
                     "error": "好友联机房间已禁用 AI 建议（仅单人练习 1 真人 vs 3 AI 模式可用）",
@@ -1580,6 +1666,21 @@ def make_handler(app: ServerApp):
                 ok, code, msg = room.back_to_lobby(token=token)
                 snap = room.snapshot_for(0, token=token)
                 self._send_json({"ok": ok, "message": msg, "snapshot": snap}, status=code)
+                return
+
+            if path == "/api/room/qishou":
+                room = app.get_room(data.get("room", "SOLO"))
+                if room is None:
+                    self._send_json({"ok": False, "message": "房间不存在"}, status=404)
+                    return
+                if type(data.get("claim")) is not bool:
+                    self._send_json({"ok": False, "message": "无效的起手胡选择"}, status=400)
+                    return
+                seat = int(data.get("seat", -1))
+                ok, code, msg = room.submit_qishou_choice(seat, data["claim"], str(data.get("round_id", "")), token=token)
+                snap = room.snapshot_for(seat, token=token)
+                snap.update(ok=ok, message=msg)
+                self._send_json(snap, status=code)
                 return
 
             if path == "/api/room/action":
