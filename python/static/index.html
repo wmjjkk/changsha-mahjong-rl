@@ -1704,6 +1704,7 @@ let lastHint = null;
 let lastHintKey = "";
 let shownTerminalRound = -1;
 let shownQishouKey = "";
+const announcedQishouSeats = new Set();
 let lastKaiGangBannerKey = "";
 let kaiGangBannerTimer = null;
 let lastTurnSoundKey = "";
@@ -1773,52 +1774,107 @@ const SoundFX = (() => {
     }
   }
 
-  const mp3Cache = new Map();
-  let mp3Preloaded = false;
+  const audioCache = new Map();
+  let coreAudioPreloaded = false;
 
-  function playMp3(relPath, vol = 0.92, onFail = null) {
+  function playAudio(relPath, vol = 0.92, onFail = null, onEnd = null) {
     if (!enabled) return false;
+    let timer = null;
+    let finished = false;
+    const finish = callback => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      callback?.();
+    };
     try {
       const url = `/static/audio/${relPath}`;
-      let base = mp3Cache.get(url);
+      let base = audioCache.get(url);
       if (!base) {
         base = new Audio(url);
         base.preload = "auto";
-        mp3Cache.set(url, base);
+        audioCache.set(url, base);
       }
       const node = base.cloneNode(true);
       node.volume = Math.max(0, Math.min(1, vol));
+      if (onEnd) {
+        node.addEventListener("ended", () => finish(onEnd), { once: true });
+        timer = setTimeout(() => {
+          if (finished) return;
+          node.pause();
+          finish(onFail);
+        }, 8000);
+      }
+      if (onFail) node.addEventListener("error", () => finish(onFail), { once: true });
       const p = node.play();
       if (p && typeof p.catch === "function") {
-        p.catch(() => { if (onFail) onFail(); });
+        p.catch(() => finish(onFail));
       }
       return true;
     } catch (_) {
-      if (onFail) onFail();
+      finish(onFail);
       return false;
     }
   }
 
   function preloadCoreAudio() {
-    if (mp3Preloaded) return;
-    mp3Preloaded = true;
+    if (coreAudioPreloaded) return;
+    coreAudioPreloaded = true;
     const core = [
       "chupai.mp3", "click.mp3",
-      "v0/chi.mp3", "v0/peng.mp3", "v0/gang.mp3", "v0/hu.mp3",
-      "v1/chi.mp3", "v1/peng.mp3", "v1/gang.mp3", "v1/hu.mp3",
+      ...["v0", "v1"].flatMap(bank =>
+        ["chi", "peng", "gang", "hu"].map(clip => `0101/${bank}/${clip}.wav`)),
     ];
     for (const rel of core) {
       const url = `/static/audio/${rel}`;
-      if (!mp3Cache.has(url)) {
+      if (!audioCache.has(url)) {
         const a = new Audio(url);
         a.preload = "auto";
-        mp3Cache.set(url, a);
+        audioCache.set(url, a);
       }
     }
   }
 
   function voiceBankFor(seat) {
     return (seat != null && seat >= 0 && (seat % 2 === 1)) ? "v1" : "v0";
+  }
+
+  const tileVoiceVariants = new Set([0, 1, 2, 3, 4, 6, 8, 10, 12, 13, 15, 16, 17, 18, 19, 21, 23]);
+  const callVoiceCounts = { chi: 3, peng: 4, gang: 3, hu: 2 };
+  const lastCallVoice = new Map();
+
+  function playVoice(seat, clip, volume, onFail, { tileId = null, fallbackClip = clip, onEnd = null } = {}) {
+    if (!enabled) {
+      onEnd?.();
+      return;
+    }
+    const bank = voiceBankFor(seat);
+    const count = callVoiceCounts[clip] || 1;
+    let variant = 0;
+    if (tileVoiceVariants.has(tileId) && Math.random() < 0.2) {
+      variant = 1;
+    } else if (count > 1) {
+      const key = `${seat}:${clip}`;
+      const previous = lastCallVoice.get(key);
+      if (previous === undefined) {
+        variant = Math.floor(Math.random() * count);
+      } else {
+        variant = Math.floor(Math.random() * (count - 1));
+        if (variant >= previous) variant++;
+      }
+      lastCallVoice.set(key, variant);
+    }
+    const path = `0101/${bank}/${clip}`;
+    const playFallback = () => {
+      if (!enabled) onEnd?.();
+      else playAudio(`${bank}/${fallbackClip}.mp3`, volume, onFail, onEnd);
+    };
+    const playBase = () => {
+      if (!enabled) onEnd?.();
+      else playAudio(`${path}.wav`, volume, playFallback, onEnd);
+    };
+    if (variant) playAudio(`${path}-${variant}.wav`, volume, playBase, onEnd);
+    else playBase();
   }
 
   function unlock() {
@@ -1888,8 +1944,18 @@ const SoundFX = (() => {
     return SPOKEN_NUMS[tileId % 9] + SPOKEN_SUITS[Math.floor(tileId / 9)];
   }
 
-  function speakCall(text, rate = 1.25, pitch = 1.05) {
-    if (!enabled || !text || typeof window.speechSynthesis === "undefined") return;
+  function speakCall(text, rate = 1.25, pitch = 1.05, onEnd = null) {
+    if (!enabled || !text || typeof window.speechSynthesis === "undefined") {
+      onEnd?.();
+      return;
+    }
+    let timer = null;
+    const finish = () => {
+      clearTimeout(timer);
+      const callback = onEnd;
+      onEnd = null;
+      callback?.();
+    };
     try {
       const synth = window.speechSynthesis;
       if (synth.speaking || synth.pending) synth.cancel();
@@ -1900,8 +1966,15 @@ const SoundFX = (() => {
       u.rate = rate;
       u.pitch = pitch;
       u.volume = 0.88;
+      if (onEnd) {
+        u.onend = finish;
+        u.onerror = finish;
+        timer = setTimeout(finish, 8000);
+      }
       synth.speak(u);
-    } catch (_) {}
+    } catch (_) {
+      finish();
+    }
   }
 
   function getNoiseBuffer(c) {
@@ -1942,7 +2015,7 @@ const SoundFX = (() => {
 
   function playTileClack(tileId = null, seat = null, announce = true) {
     // Real recorded tile discard sound + fallback synthesized bamboo/ivory clack
-    playMp3("chupai.mp3", 0.85, () => {
+    playAudio("chupai.mp3", 0.85, () => {
       const suit = tileId != null && tileId >= 0 ? Math.floor(tileId / 9) : 1;
       const rank = tileId != null && tileId >= 0 ? (tileId % 9) : 4;
       const suitBaseFreq = [1950, 2250, 2550][suit] || 2200;
@@ -1953,11 +2026,10 @@ const SoundFX = (() => {
     });
 
     if (announce && tileId != null && tileId >= 0 && tileId < 27) {
-      const bank = voiceBankFor(seat);
       const label = tileSpokenName(tileId);
       const pitch = seat != null && seat >= 0 ? (SEAT_PITCH[seat % 4] || 1.02) : 1.02;
       setTimeout(() => {
-        playMp3(`${bank}/t${tileId}.mp3`, 0.95, () => speakCall(label, 1.32, pitch));
+        playVoice(seat, `t${tileId}`, 0.95, () => speakCall(label, 1.32, pitch), { tileId });
       }, 45);
     }
   }
@@ -1968,9 +2040,8 @@ const SoundFX = (() => {
     tileImpact(0.065, 2650, 0.26, 1560);
     tone(659.25, 0.04, 0.14, "triangle", 0.10);
     tone(880.00, 0.14, 0.22, "sine", 0.10);
-    const bank = voiceBankFor(seat);
     const pitch = seat != null && seat >= 0 ? (SEAT_PITCH[seat % 4] || 1.08) : 1.08;
-    playMp3(`${bank}/chi.mp3`, 1.0, () => speakCall(pickLine("chi"), 1.28, pitch));
+    playVoice(seat, "chi", 1.0, () => speakCall(pickLine("chi"), 1.28, pitch));
   }
 
   function playPeng(seat = null) {
@@ -1979,9 +2050,8 @@ const SoundFX = (() => {
     tileImpact(0.055, 2100, 0.26, 1280);
     tone(523.25, 0.02, 0.18, "triangle", 0.11);
     tone(783.99, 0.06, 0.22, "triangle", 0.11);
-    const bank = voiceBankFor(seat);
     const pitch = seat != null && seat >= 0 ? (SEAT_PITCH[seat % 4] || 1.0) : 1.0;
-    playMp3(`${bank}/peng.mp3`, 1.0, () => speakCall(pickLine("peng"), 1.24, pitch));
+    playVoice(seat, "peng", 1.0, () => speakCall(pickLine("peng"), 1.24, pitch));
   }
 
   function playGang(isBu = false, seat = null) {
@@ -1993,15 +2063,53 @@ const SoundFX = (() => {
     tone(130.81, 0.03, 0.36, "sawtooth", 0.08);
     tone(783.99, 0.10, 0.28, "triangle", 0.11);
     tone(1046.5, 0.15, 0.36, "sine", 0.12);
-    const bank = voiceBankFor(seat);
     const pitch = seat != null && seat >= 0 ? (SEAT_PITCH[seat % 4] || 0.96) : 0.96;
-    playMp3(`${bank}/gang.mp3`, 1.0, () => speakCall(pickLine(isBu ? "bu" : "gang"), 1.2, pitch));
+    const clip = isBu ? "bu" : "gang";
+    playVoice(seat, clip, 1.0, () => speakCall(pickLine(clip), 1.2, pitch), { fallbackClip: "gang" });
   }
 
-  function playHuVoice(seat = null) {
-    playWinFanfare();
-    const bank = voiceBankFor(seat);
-    playMp3(`${bank}/hu.mp3`, 1.0, () => speakCall(pickLine("hu"), 1.15, 1.05));
+  const huPatternClips = {
+    "大四喜": "da_si_xi",
+    "六六顺": "liu_liu_shun",
+    "板板胡": "ban_ban_hu",
+    "缺一色": "que_yi_se",
+    "碰碰胡": "peng_peng_hu",
+    "将将胡": "jiang_jiang_hu",
+    "清一色": "qing_yi_se",
+    "七小对": "qi_xiao_dui",
+    "豪华七小对": "hao_hua_qi_xiao_dui",
+    "双豪华七小对": "chao_hao_hua_qi_xiao_dui",
+    "全求人": "quan_qiu_ren",
+    "天胡": "tian_hu",
+    "地胡": "di_hu",
+  };
+  let huVoiceQueue = Promise.resolve();
+
+  function announceHu(seat, method, tags, roundKey) {
+    if (!enabled) return;
+    const patterns = tags.filter(tag => Object.hasOwn(huPatternClips, tag) || tag === "三豪华七小对");
+    const hasTimingPattern = patterns.includes("天胡") || patterns.includes("地胡");
+    huVoiceQueue = huVoiceQueue.then(async () => {
+      if (!enabled || roundKey !== lastEventSig) return;
+      if (method && !hasTimingPattern) {
+        await new Promise(done => {
+          playVoice(seat, method, 1, () => speakCall(pickLine("hu"), 1.15, 1.05, done), {
+            fallbackClip: method === "zimo" ? "zimo" : "hu",
+            onEnd: done,
+          });
+        });
+      }
+      const bank = voiceBankFor(seat);
+      for (const tag of patterns) {
+        if (!enabled || roundKey !== lastEventSig) break;
+        await new Promise(done => {
+          const sayTag = () => speakCall(tag, 1.15, 1.05, done);
+          const clip = huPatternClips[tag];
+          if (clip) playAudio(`0101/${bank}/${clip}.wav`, 1, sayTag, done);
+          else sayTag();
+        });
+      }
+    });
   }
 
   function playPass() {
@@ -2014,8 +2122,8 @@ const SoundFX = (() => {
     else if (kind === "chi") playChi(seat);
     else if (kind === "peng") playPeng(seat);
     else if (kind === "bu") playGang(true, seat);
-    else if (kind === "gang" || kind === "gang_flip") playGang(false, seat);
-    else if (kind === "hu") playHuVoice(seat);
+    else if (kind === "gang") playGang(false, seat);
+    else if (kind === "hu") return; // Announced with the final result, including all winners.
     else if (kind === "haidi") { playTileClack(null, seat, false); speakCall(pickLine("haidi"), 1.22, 1.02); }
     else if (kind === "pass") playPass();
     else playTileClack(tileId, seat, false);
@@ -2027,7 +2135,7 @@ const SoundFX = (() => {
     else if (actionId === 30) playPeng(seat);
     else if (actionId >= 31 && actionId < 58) playGang(true, seat);
     else if (actionId >= 58 && actionId < 85) playGang(false, seat);
-    else if (actionId === 85) playHuVoice(seat);
+    else if (actionId === 85) return; // Announced with the final result.
     else if (actionId === 86) playPass();
     else if (actionId === 87) { playTileClack(null, seat, false); speakCall(pickLine("haidi"), 1.22, 1.02); }
     else playTileClack(null, seat, false);
@@ -2098,7 +2206,7 @@ const SoundFX = (() => {
 
   return {
     playTileClack, playChi, playPeng, playGang, playPass,
-    playByKind, playActionId,
+    playByKind, playActionId, announceHu,
     playDrawTile, playHoverTick, playShuffleDeal, haptic,
     playTurnChime, playAlertCall, playWinFanfare, playTick,
     isEnabled, setEnabled,
@@ -3786,6 +3894,11 @@ function render(snap, force = false) {
   if (st.is_terminal && shownTerminalRound !== snap.round_no) {
     shownTerminalRound = snap.round_no;
     SoundFX.playWinFanfare();
+    const voices = new Map(evs.filter(ev => ev.kind === "hu").map(ev => [ev.seat, ev.voice]));
+    for (const seat of st.outcome?.winners || []) {
+      const method = voices.get(seat) || (st.outcome.is_self_draw ? "zimo" : "hu");
+      SoundFX.announceHu(seat, method, st.outcome.hu_details[seat]?.tags || [], roundSig);
+    }
     showSettlement(snap);
   }
 }
@@ -3814,7 +3927,9 @@ function renderViewerHand(snap, isFreshDraw = false, isBrandNewRound = false) {
   }
 
   const legalSet = new Set(st.legal_actions);
-  const canDiscardNow = !st.is_terminal && viewerSeat >= 0 && st.current_player === viewerSeat && st.phase === "play_turn";
+  const isDiscardTurn = !st.is_terminal && viewerSeat >= 0
+    && st.current_player === viewerSeat && st.phase === "play_turn";
+  const canDiscardNow = isDiscardTurn && !legalSet.has(86);
 
   const tiles = [...hand];
   let drawnTile = null;
@@ -3830,7 +3945,7 @@ function renderViewerHand(snap, isFreshDraw = false, isBrandNewRound = false) {
     const isLegal = canDiscardNow && legalSet.has(t);
     let cls = "";
     if (isLegal) cls += " playable";
-    else if (canDiscardNow) cls += " disabled";
+    else if (isDiscardTurn) cls += " disabled";
     if (isDrawn) cls += " drawn-gap";
     if (isDrawn && isFreshDraw) cls += " just-drew-anim";
     else if (isBrandNewRound) cls += " deal-in";
@@ -3879,8 +3994,13 @@ function renderActions(snap) {
   const legal = st.legal_actions;
   const t0 = st.target_tiles && st.target_tiles.length > 0 ? st.target_tiles[0] : null;
 
-  // Show inline "WHO discarded / KaiGang flipped WHICH tile(s)" right inside the action bar during response phases
-  if (st.phase !== "play_turn" && st.target_tiles && st.target_tiles.length > 0 && legal.length > 0) {
+  if (st.phase === "play_turn" && legal.includes(86)) {
+    const prompt = document.createElement("span");
+    prompt.className = "action-bar-target";
+    prompt.textContent = "请先选择操作或点「过」";
+    bar.appendChild(prompt);
+  } else if (st.phase !== "play_turn" && st.target_tiles && st.target_tiles.length > 0 && legal.length > 0) {
+    // Show who discarded or flipped the target tiles during response phases.
     const ld = snap.last_discard;
     const kg = st.last_kai_gang;
     let promptLabel = "对手 打出";
@@ -4002,7 +4122,6 @@ async function sendAction(actionId, clickedEl = null) {
   let optimistic = false;
   if (clickedEl && actionId >= 0 && actionId < 27) {
     clickedEl.classList.add("discarding");
-    SoundFX.playActionId(actionId, viewerSeat);
     TableFX.playActionId(actionId, viewerSeat);
     optimistic = true;
   }
@@ -4018,20 +4137,22 @@ async function sendAction(actionId, clickedEl = null) {
       toast(data.message || "非法操作");
       return;
     }
-    if (!optimistic) {
+    const evs = data.events || [];
+    const myLastEv = [...evs].reverse().find(e => e.seat === viewerSeat && e.action === actionId && e.kind !== "gang_flip");
+    const roundSig = `${data.room_id}:${data.round_no}`;
+    const alreadyPlayed = lastEventSig === roundSig && myLastEv?.seq <= (window._lastSoundSeq || 0);
+    if (!alreadyPlayed) {
       SoundFX.playActionId(actionId, viewerSeat);
-      TableFX.playActionId(actionId, viewerSeat);
+      if (!optimistic) TableFX.playActionId(actionId, viewerSeat);
     }
     // Advance sound seq past our own action so render() doesn't double-play it,
     // while still playing any subsequent AI responses (e.g. AI 碰/杠/出牌)!
-    const evs = data.events || [];
-    const myLastEv = [...evs].reverse().find(e => e.seat === viewerSeat && e.action === actionId);
     if (myLastEv && myLastEv.seq) {
       window._lastSoundSeq = Math.max(window._lastSoundSeq || 0, myLastEv.seq);
     } else if (actionId === 86) {
       // Pass has no event entry; keep current seq so AI actions after pass still play
     }
-    lastEventSig = `${data.room_id}:${data.round_no}`;
+    lastEventSig = roundSig;
     lastSnap = data;
     lastHintKey = "";
     render(data);
@@ -4129,11 +4250,17 @@ function hideKaiGangBanner() {
 
 function checkQishouHu(snap) {
   if (!snap || snap.status !== "playing" || !snap.state || snap.state.is_terminal) return;
-  if (!(snap.qishou_visible_tiles || []).some(tiles => tiles.length > 0)) return;
   const key = `${snap.room_id}:${snap.round_no}`;
-  if (key === shownQishouKey) return;
-  shownQishouKey = key;
-  SoundFX.playWinFanfare();
+  if (key !== shownQishouKey) {
+    shownQishouKey = key;
+    announcedQishouSeats.clear();
+  }
+  for (const [seat, claim] of (snap.qishou_hus || []).entries()) {
+    if (!claim?.count || !snap.qishou_visible_tiles?.[seat]?.length || announcedQishouSeats.has(seat)) continue;
+    if (announcedQishouSeats.size === 0) SoundFX.playWinFanfare();
+    announcedQishouSeats.add(seat);
+    SoundFX.announceHu(seat, null, claim.patterns, key);
+  }
 }
 
 function showSettlement(snap) {

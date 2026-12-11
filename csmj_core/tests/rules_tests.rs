@@ -248,6 +248,60 @@ fn test_kai_gang_double_gang_kai_and_hand_lock() {
 }
 
 #[test]
+fn test_gang_pao_single_and_double_wins() {
+    let deck = build_deck_with(
+        [
+            "1111456m 124p 789s", // Seat 0 can open a concealed kong of 1m.
+            "234567m 789p 2245s", // Seat 1 can win on either 3s or 6s.
+            "234567m 789p 2257s", // Seat 2 can win on 6s.
+            "2389m 1234p 13789s",
+        ],
+        "9m",
+        &["3p", "6p"],
+        &["6s", "3s"],
+    );
+    let mut gs = GameState::from_deck(deck, 0, FastRng::seed_from_u64(7));
+    gs.step(Action::KaiGang(t("1m")).to_id());
+
+    let flipped_tiles = [t("3s"), t("6s")];
+    assert!(matches!(
+        &gs.phase,
+        Phase::RespondGangPao {
+            discarder: 0,
+            flipped,
+            responders,
+            ..
+        } if *flipped == flipped_tiles && responders.as_slice() == [1, 2]
+    ));
+    assert_eq!(gs.discards[0].as_slice(), flipped_tiles);
+    assert_eq!(gs.current_player(), Some(1));
+    let mask = gs.legal_actions_mask();
+    assert!(mask[Action::HU_ID] && mask[Action::PASS_ID]);
+    assert_eq!(mask.iter().filter(|&&legal| legal).count(), 2);
+
+    let mut gs_all_pass = gs.clone();
+    gs_all_pass.step(Action::Pass.to_id());
+    assert_eq!(gs_all_pass.current_player(), Some(2));
+    gs_all_pass.step(Action::Pass.to_id());
+    assert_eq!(gs_all_pass.phase, Phase::PlayTurn { seat: 1 });
+    assert_eq!(gs_all_pass.just_drew, Some(t("3p")));
+
+    gs.step(Action::Hu.to_id());
+    assert_eq!(gs.current_player(), Some(2));
+    gs.step(Action::Hu.to_id());
+
+    assert!(gs.is_terminal());
+    assert!(!gs.outcome.is_self_draw);
+    assert_eq!(gs.outcome.winners, vec![1, 2]);
+    assert_eq!(gs.outcome.loser, Some(0));
+    assert_eq!(gs.outcome.hu_results[1].unwrap().big_hu_count, 2);
+    assert_eq!(gs.outcome.hu_results[2].unwrap().big_hu_count, 1);
+    assert_eq!(gs.outcome.base_rewards, [-21, 14, 7, 0]);
+    assert_eq!(gs.outcome.bird_seats, vec![2, 1]);
+    assert_eq!(gs.outcome.eval_rewards, [-42, 28, 14, 0]);
+}
+
+#[test]
 fn test_qiang_gang_hu_on_jia_bu() {
     // Seat 0 discards 9p; Seat 1 Pons 9p; Seat 1 discards 1s; ...
     // Simpler: directly set up Pon(9p) on Seat 0, Seat 0 holds 4th 9p and executes BuZhang(9p);

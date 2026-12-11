@@ -265,6 +265,12 @@ pub unsafe extern "C" fn csmj_game_heuristic_action(ptr: *const GameState) -> i6
 
 fn format_hu_tags(hr: &HuResult) -> Vec<&'static str> {
     let mut tags = Vec::new();
+    if hr.is_tian_hu {
+        tags.push("天胡");
+    }
+    if hr.is_di_hu {
+        tags.push("地胡");
+    }
     if hr.is_ping_hu {
         tags.push("平胡");
     }

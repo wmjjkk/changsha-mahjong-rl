@@ -50,6 +50,8 @@ pub struct HuResult {
     pub big_hu_count: u8,
     /// Base payout per loser: 2 for PingHu, 7 * big_hu_count for Big Hu.
     pub base_score: i32,
+    pub is_tian_hu: bool,
+    pub is_di_hu: bool,
 
     // Pattern flags (useful for logging, tests, and analysis)
     pub is_ping_hu: bool,
@@ -296,6 +298,8 @@ pub fn evaluate_hu(counts: &TileCounts, melds: &[Meld], ctx: HuContext) -> HuRes
             can_hu: true,
             big_hu_count: big_hu,
             base_score: 7 * (big_hu as i32),
+            is_tian_hu: ctx.is_tian_hu,
+            is_di_hu: ctx.is_di_hu,
             is_ping_hu: false,
             is_peng_peng_hu: is_pph,
             is_jiang_jiang_hu: is_jjh,

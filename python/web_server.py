@@ -882,13 +882,15 @@ class Room:
                 return False, 400, f"Not seat {seat}'s turn (current={st['current_player']})"
             if self.seats[seat] != "human":
                 return False, 400, f"Seat {seat} is controlled by {self.seats[seat]}"
+            if 0 <= action_id < csmj_core.NUM_TILE_TYPES and 86 in st["legal_actions"]:
+                return False, 409, "请先选择操作或点「过」"
 
             target_tile = st["target_tiles"][0] if st["target_tiles"] else None
             ok = self.game.step(action_id)
             if not ok:
                 return False, 400, f"Illegal action {action_id}"
 
-            self._record_event(seat, action_id, target_tile)
+            self._record_event(seat, action_id, target_tile, st)
             self._check_terminal_locked()
             self._advance_ai_locked()
             self._sync_turn_timer_locked()
@@ -952,7 +954,7 @@ class Room:
         target_tile = st["target_tiles"][0] if st["target_tiles"] else None
         ok = self.game.step(act)
         if ok:
-            self._record_event(cur, act, target_tile, timeout_auto=True)
+            self._record_event(cur, act, target_tile, st, timeout_auto=True)
             self._check_terminal_locked()
             self._advance_ai_locked()
             self._sync_turn_timer_locked()
@@ -969,6 +971,7 @@ class Room:
         seat: int,
         action_id: int,
         target_tile: int | None,
+        state_before: dict,
         timeout_auto: bool = False,
     ) -> None:
         lbl = action_label(action_id, target_tile)
@@ -1040,6 +1043,16 @@ class Room:
                 "tile": ev_tile,
                 "text": f"{self.names[seat]} {lbl}{suffix}",
             }
+            if kind == "hu":
+                phase = state_before["phase"]
+                if phase == "play_turn":
+                    ev_obj["voice"] = "haidi_hu" if state_before.get("is_sea_draw") else "zimo"
+                else:
+                    ev_obj["voice"] = {
+                        "respond_qiang_gang": "qiang_gang",
+                        "respond_gang_pao": "gang_pao",
+                        "respond_kai_gang_self": "gang_kai",
+                    }.get(phase, "hu")
             if new_kg is not None and kind == "gang" and int(new_kg["seat"]) == seat:
                 f0, f1 = int(new_kg["flipped"][0]), int(new_kg["flipped"][1])
                 ev_obj["flipped"] = [f0, f1]
@@ -1091,7 +1104,7 @@ class Room:
                 # Fallback to heuristic if anything unexpected occurs
                 act = self.game.heuristic_action()
                 self.game.step(act)
-            self._record_event(cur, act, target_tile)
+            self._record_event(cur, act, target_tile, st)
             self._check_terminal_locked()
 
     def _check_terminal_locked(self) -> None:
@@ -1388,15 +1401,16 @@ def make_handler(app: ServerApp):
                 self._serve_index_html()
                 return
 
-            if path.startswith("/static/audio/") and path.endswith(".mp3"):
+            if path.startswith("/static/audio/") and path.endswith((".mp3", ".wav")):
                 rel = path[len("/static/audio/"):]
                 if ".." not in rel and not rel.startswith("/"):
                     audio_path = (app.static_dir / "audio" / rel).resolve()
                     audio_root = (app.static_dir / "audio").resolve()
-                    if str(audio_path).startswith(str(audio_root)) and audio_path.exists() and audio_path.is_file():
+                    if audio_path.is_relative_to(audio_root) and audio_path.is_file():
                         data = audio_path.read_bytes()
                         self.send_response(HTTPStatus.OK)
-                        self.send_header("Content-Type", "audio/mpeg")
+                        content_type = "audio/wav" if path.endswith(".wav") else "audio/mpeg"
+                        self.send_header("Content-Type", content_type)
                         self.send_header("Content-Length", str(len(data)))
                         self.send_header("Cache-Control", "public, max-age=604800")
                         self.end_headers()
